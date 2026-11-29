@@ -77,8 +77,9 @@ https://trynix.dev/?engine=unkernel&path=/nix/store/<digest>-seed-env&cache=http
 Things to know before you share one:
 
 - **Browser.** unkernel needs JSPI: Chrome or Edge 137+, Firefox 153+, or
-  Safari 27+. In older browsers TryNix falls back to an emulator that has no
-  network, so seed can't reach a model.
+  Safari 27+. In older browsers the link won't boot (TryNix's other engine
+  emulates x86_64, which can't run this aarch64 build); use `install.sh`
+  instead.
 - **Nothing persists.** The machine lives in the tab's memory. Reloading or
   closing the tab discards `self/`, its git history, and the stored key. To
   keep an agent, push `~/my-seed` to a git remote from inside the VM, or plant
