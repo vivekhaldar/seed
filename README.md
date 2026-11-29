@@ -56,6 +56,62 @@ study its own past.
 One seed, many individuals: each directory you plant in grows a different
 agent, diverging based on what it experiences.
 
+## Try it in your browser
+
+A [TryNix](https://trynix.dev) link boots a real Linux machine in a browser
+tab, with seed ready to run and nothing installed locally. Linux runs as
+WebAssembly ([unkernel](https://github.com/pithings/unkernel)), fetches this
+repo's Nix environment from a binary cache, and types `seed-start` at the
+shell. `seed-start` asks for a provider (Gemini by default), takes the API key
+with hidden input, verifies it, plants a seed in `~/my-seed`, and starts it.
+
+The current link is in the summary of the latest
+[TryNix workflow run](https://github.com/vivekhaldar/seed/actions/workflows/trynix.yml?query=branch%3Amaster)
+on `master`, and each pull request gets a comment with a link to its own
+build. Links have this shape:
+
+```text
+https://trynix.dev/?engine=unkernel&path=/nix/store/<digest>-seed-env&cache=https://<cache>.cachix.org+<public-key>&boot=1&run=seed-start
+```
+
+Things to know before you share one:
+
+- **Browser.** unkernel needs JSPI: Chrome or Edge 137+, Firefox 153+, or
+  Safari 27+. In older browsers TryNix falls back to an emulator that has no
+  network, so seed can't reach a model.
+- **Nothing persists.** The machine lives in the tab's memory. Reloading or
+  closing the tab discards `self/`, its git history, and the stored key. To
+  keep an agent, push `~/my-seed` to a git remote from inside the VM, or plant
+  one locally with `install.sh`.
+- **Keys stay in the VM.** You paste the key into the VM, and `llm` stores it
+  in the VM's home directory. It is never part of the link; don't put one in
+  a `run=` parameter.
+- **Network.** The VM reaches model APIs through TryNix's WebSocket relay
+  (`wisp.unkernel.dev`). TLS ends inside the VM, so the relay sees which hosts
+  you connect to, not your traffic.
+
+The same environment runs anywhere Nix does (`aarch64-linux` or
+`x86_64-linux`), without uv:
+
+```bash
+nix run github:vivekhaldar/seed                 # plant or resume ~/my-seed
+nix run github:vivekhaldar/seed -- --dir ./bot  # somewhere else; --help for options
+```
+
+A seed planted this way runs on the Nix store's Python, so install the
+environment (`nix profile install github:vivekhaldar/seed`) if you want it to
+survive garbage collection.
+
+To publish links from a fork or a new cache, create a public
+[Cachix](https://www.cachix.org) cache. Then add the repository variables
+`CACHIX_NAME` (the cache name) and `CACHIX_PUBLIC_KEY` (its
+`name.cachix.org-1:...` key), and the repository secret `CACHIX_AUTH_TOKEN`
+(a token that can push to it). The [TryNix workflow](.github/workflows/trynix.yml)
+then builds `seed-env` for `aarch64-linux` on an Arm runner and plants a seed
+offline as a test. It pushes the closure, checks that a browser can read it
+from the cache, and writes the link to the run summary. Without those
+settings, it still builds and tests the environment.
+
 ## Configuration
 
 Models and keys are handled entirely by [llm](https://llm.datasette.io/)

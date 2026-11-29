@@ -4,3 +4,7 @@ self/
 __pycache__/
 *.egg-info/
 dist/
+
+# nix build output links
+result
+result-*

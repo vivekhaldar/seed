@@ -1,0 +1,141 @@
+# Build seed's aarch64-linux Nix environment, push it to Cachix, and compose
+# the TryNix link that boots it in a browser tab (unkernel runs aarch64).
+#
+# One-time setup, documented in README.md ("Try it in your browser"):
+#   repository variable CACHIX_NAME        e.g. seed
+#   repository variable CACHIX_PUBLIC_KEY  e.g. seed.cachix.org-1:...
+#   repository secret   CACHIX_AUTH_TOKEN  a token that can push to that cache
+# Without them the job still builds and tests the environment, so forks and
+# unconfigured clones get a green check and no link.
+name: TryNix
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trynix-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  seed-env:
+    name: seed-env (aarch64-linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      ATTR: .#packages.aarch64-linux.seed-env
+      CACHIX_NAME: ${{ vars.CACHIX_NAME }}
+      CACHIX_PUBLIC_KEY: ${{ vars.CACHIX_PUBLIC_KEY }}
+      CAN_PUSH: ${{ vars.CACHIX_NAME != '' && secrets.CACHIX_AUTH_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pulls from the cache when configured; pushes only with a token, which
+      # pull requests from forks never have.
+      - uses: cachix/cachix-action@v17
+        if: env.CACHIX_NAME != ''
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      - name: Check the flake (builds seed-env and plants a seed offline)
+        run: nix flake check -L
+
+      - name: Build seed-env
+        id: build
+        run: |
+          path=$(nix build -L "$ATTR" --no-link --print-out-paths)
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+          echo "Built $path"
+
+      # cachix-action's own push runs at the end of the job; the link is
+      # verified before that, so push the closure now.
+      - name: Push seed-env to Cachix
+        if: env.CAN_PUSH == 'true'
+        env:
+          SEED_ENV: ${{ steps.build.outputs.path }}
+        run: cachix push "$CACHIX_NAME" "$SEED_ENV"
+
+      - name: Resolve and verify the TryNix link
+        id: trynix
+        if: env.CACHIX_NAME != '' && env.CACHIX_PUBLIC_KEY != ''
+        uses: fzakaria/trynix@7e7e793594cb58efb48279b17b4e15bbc6fbe91b # v1
+        with:
+          cache: https://${{ vars.CACHIX_NAME }}.cachix.org
+          publicKey: ${{ vars.CACHIX_PUBLIC_KEY }}
+          attrs: ${{ env.ATTR }}
+          verify: ${{ env.CAN_PUSH == 'true' && 'fail' || 'warn' }}
+          # The action's own comment describes an x86_64 QEMU guest; seed's
+          # link needs the unkernel engine and a command, so it is composed
+          # and commented below instead.
+          comment: "false"
+
+      - name: Compose the seed link
+        id: link
+        if: steps.trynix.outputs.url != ''
+        env:
+          BASE_URL: ${{ steps.trynix.outputs.url }}
+          PUBLISHED: ${{ steps.trynix.outputs.published }}
+        run: |
+          site="${BASE_URL%%\?*}"
+          query="${BASE_URL#*\?}"
+          url="${site}?engine=unkernel&${query}&boot=1&run=seed-start"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          {
+            echo "### [Boot seed in your browser]($url)"
+            echo
+            echo '```'
+            echo "$url"
+            echo '```'
+            if [ "$PUBLISHED" != "true" ]; then
+              echo
+              echo "> The cache does not hold this build yet, so the link will not boot until it is pushed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain the missing link
+        if: steps.link.outputs.url == ''
+        run: |
+          {
+            echo "### seed-env built; no TryNix link"
+            echo
+            echo "Set the CACHIX_NAME and CACHIX_PUBLIC_KEY repository variables and the CACHIX_AUTH_TOKEN secret to publish a link (see README.md)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # One comment per pull request, edited in place. A fork's token cannot
+      # write, which is a warning rather than a failure.
+      - name: Comment the link on the pull request
+        if: github.event_name == 'pull_request' && steps.link.outputs.url != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+          URL: ${{ steps.link.outputs.url }}
+          MARKER: "<!-- seed-trynix -->"
+        run: |
+          body=$(cat <<EOF
+          $MARKER
+          ### [Boot this pull request's seed in your browser]($URL)
+
+          A Linux VM boots in the tab (unkernel; needs Chrome or Edge 137+, Firefox 153+, or Safari 27+) and runs \`seed-start\`, which asks for a model API key. Nothing persists after the tab closes. Built from \`${COMMIT:0:12}\`.
+          EOF
+          )
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"$MARKER\")) | .id" 2>/dev/null | head -n 1) || true
+          if [ -n "$existing" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -f body="$body" > /dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -f body="$body" > /dev/null
+          fi || echo "::warning::could not comment on #$NUMBER; the link is $URL"
