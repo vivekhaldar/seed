@@ -86,6 +86,60 @@ require_tty() {
     "$HAS_TTY" || die "interactive setup needs a terminal; set a provider API key or pass --provider and --model"
 }
 
+_READ_SECRET_TTY=""
+
+restore_tty_on_signal() {
+    if [[ -n "$_READ_SECRET_TTY" ]]; then
+        stty "$_READ_SECRET_TTY" 2>/dev/null || true
+        _READ_SECRET_TTY=""
+    fi
+    exit 130
+}
+
+read_secret() {
+    local prompt="$1"
+    local value=""
+    local ch=""
+    if [[ -t 0 ]]; then
+        _READ_SECRET_TTY="$(stty -g)"
+        trap 'restore_tty_on_signal' INT TERM
+        stty -echo
+    fi
+    printf '%s' "$prompt"
+    while IFS= read -r -n 1 ch; do
+        if [[ -z "$ch" || "$ch" == $'\r' || "$ch" == $'\004' ]]; then
+            break
+        fi
+        if [[ "$ch" == $'\x7f' || "$ch" == $'\b' ]]; then
+            if ((${#value} > 0)); then
+                value="${value%?}"
+                printf '\b \b'
+            fi
+            continue
+        fi
+        value+="$ch"
+        printf '*'
+    done
+    if [[ -n "$_READ_SECRET_TTY" ]]; then
+        stty "$_READ_SECRET_TTY" 2>/dev/null || true
+        _READ_SECRET_TTY=""
+        trap - INT TERM
+    fi
+    printf '\n'
+    REPLY="$value"
+}
+
+has_llm_keys_file() {
+    if [[ -n "${LLM_USER_PATH:-}" ]]; then
+        [[ -f "${LLM_USER_PATH%/}/keys.json" ]]
+    else
+        [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/io.datasette.llm/keys.json" ]] ||
+            [[ -f "$HOME/Library/Application Support/io.datasette.llm/keys.json" ]]
+    fi
+}
+
+printf 'Starting seed-start...\n'
+
 # llm keeps its key store under HOME. A browser VM may start without a HOME
 # or with one that does not exist yet, so fall back to a scratch directory.
 if [[ -z "${HOME:-}" ]] || ! mkdir -p "$HOME" 2>/dev/null || [[ ! -w "$HOME" ]]; then
@@ -97,6 +151,8 @@ export HOME
 DIR="${DIR:-${HOME%/}/my-seed}"
 mkdir -p "$DIR" || die "could not create $DIR"
 cd "$DIR" || die "could not enter $DIR"
+
+printf 'Checking git identity and credentials...\n'
 
 # The seed commits to git when it germinates, and so does the agent. A fresh
 # VM has no identity, so supply one for this process tree only, without
@@ -133,7 +189,11 @@ if [[ -e seed.py || -e run_seed.sh ]]; then
     exec bash ./run_seed.sh "${RESUME_ARGS[@]}"
 fi
 
-CONFIGURED_KEYS="$(llm keys list 2>/dev/null || true)"
+CONFIGURED_KEYS=""
+if has_llm_keys_file; then
+    printf 'Reading stored llm keys (loading llm plugins)...\n'
+    CONFIGURED_KEYS="$(llm keys list 2>/dev/null || true)"
+fi
 
 has_stored_key() {
     local wanted="$1"
@@ -280,8 +340,8 @@ if [[ -n "$KEY_NAME" ]]; then
         require_tty
         printf '\nCreate a %s key: %s\n' "$PROVIDER" "$KEY_URL"
         printf 'It will be verified before llm stores it outside the seed directory.\n'
-        read -rsp "Paste your $PROVIDER API key: " NEW_KEY
-        printf '\n'
+        read_secret "Paste your $PROVIDER API key: "
+        NEW_KEY="$REPLY"
         [[ -n "$NEW_KEY" ]] || die "API key cannot be empty"
         printf -v "$KEY_ENV" '%s' "$NEW_KEY"
         export "${KEY_ENV?}"
@@ -291,14 +351,85 @@ elif [[ "$PROVIDER" == "codex" ]]; then
         die "Codex needs an existing login at ${CODEX_HOME:-$HOME/.codex}/auth.json; choose an API key provider instead"
 fi
 
-printf 'Checking that %s is available and supports tools...\n' "$MODEL"
-if ! MODEL_INFO="$(llm models list --tools --model "$MODEL" --json)"; then
-    die "could not inspect model '$MODEL'"
+printf 'Checking that %s is available and supports tools (loading llm and plugins)...\n' "$MODEL"
+if ! python3 - "$MODEL" "$PROVIDER" <<'PY'
+import difflib
+import sys
+import llm
+import llm.plugins
+
+requested, provider = sys.argv[1], sys.argv[2]
+llm.plugins.load_plugins()
+
+def provider_matches(model_id, aliases, prov):
+    mid = model_id.lower()
+    if prov == "anthropic":
+        return mid.startswith("anthropic/") or "claude" in mid
+    if prov == "gemini":
+        return "gemini" in mid
+    if prov == "openrouter":
+        return mid.startswith("openrouter/")
+    if prov == "codex":
+        return mid.startswith("openai-codex/")
+    if prov == "openai":
+        return (
+            not mid.startswith("openrouter/")
+            and not mid.startswith("openai-codex/")
+            and (mid.startswith("gpt-") or mid.startswith("o1") or mid.startswith("o3") or mid.startswith("o4"))
+        )
+    return True
+
+def print_diagnostics(reason):
+    print(f"seed-start: {reason}", file=sys.stderr)
+    plugins = llm.get_plugins()
+    if plugins:
+        plist = ", ".join(f"{p['name']} {p.get('version', '?')}" for p in plugins)
+        print(f"  Installed llm plugins: {plist}", file=sys.stderr)
+    else:
+        print("  Installed llm plugins: (none)", file=sys.stderr)
+
+    tool_models = [
+        mwa for mwa in llm.get_models_with_aliases()
+        if getattr(mwa.model, "supports_tools", False)
+    ]
+    candidates = []
+    for mwa in tool_models:
+        candidates.append(mwa.model.model_id)
+        candidates.extend(mwa.aliases)
+    close = difflib.get_close_matches(requested, candidates, n=5, cutoff=0.5)
+    if close:
+        print(f"  Did you mean: {', '.join(close)}", file=sys.stderr)
+
+    matching = [
+        mwa for mwa in tool_models
+        if provider_matches(mwa.model.model_id, mwa.aliases, provider)
+    ]
+    if matching:
+        label = f"tool-capable {provider} models" if provider and provider != "custom" else "tool-capable models"
+        shown = list(reversed(matching))[:12]
+        print(f"  Available {label} (showing {len(shown)} newest of {len(matching)}):", file=sys.stderr)
+        for mwa in shown:
+            alias_str = f" (aliases: {', '.join(mwa.aliases)})" if mwa.aliases else ""
+            print(f"    - {mwa.model.model_id}{alias_str}", file=sys.stderr)
+    else:
+        print(f"  No tool-capable models found for provider '{provider}' ({len(tool_models)} total tool-capable models installed).", file=sys.stderr)
+    print("  Run 'llm models list --tools' to see all available tool-capable models.", file=sys.stderr)
+
+try:
+    model = llm.get_model(requested)
+except Exception as exc:
+    print_diagnostics(f"model '{requested}' could not be loaded ({type(exc).__name__}: {exc})")
+    sys.exit(1)
+
+if not getattr(model, "supports_tools", False):
+    print_diagnostics(
+        f"model '{requested}' (resolved to '{model.model_id}') is installed, but does not support tool calls (supports_tools=False)"
+    )
+    sys.exit(1)
+PY
+then
+    exit 1
 fi
-case "$MODEL_INFO" in
-    *'"model_id"'*) ;;
-    *) die "model '$MODEL' is unavailable or does not support tool calls" ;;
-esac
 
 if "$NO_VERIFY"; then
     printf 'Skipping live credential verification (--no-verify).\n'
