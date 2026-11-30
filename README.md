@@ -114,6 +114,9 @@ survive garbage collection.
 
 ### Publishing the cache
 
+Handoff for the next person on this work (architecture, what has been tested,
+what is left): [docs/nix-trynix-pages-cache.md](docs/nix-trynix-pages-cache.md).
+
 The [TryNix workflow](.github/workflows/trynix.yml) builds `seed-env` for
 `aarch64-linux` on an Arm runner and plants a seed offline as a test. On a
 push to `master`, and when a maintainer runs the workflow by hand, it signs
