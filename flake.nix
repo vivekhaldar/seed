@@ -53,10 +53,29 @@
             };
           };
 
+          # llm-anthropic 0.31 unconditionally injects extra_body["temperature"] = 1.0
+          # when temperature/top_p are unset, which newer Claude models (such as
+          # claude-sonnet-5.5) reject with HTTP 400 "temperature: Extra inputs are not permitted".
+          # Only send temperature when explicitly requested.
+          llm-anthropic = python.pkgs.llm-anthropic.overridePythonAttrs (old: {
+            postPatch = (old.postPatch or "") + ''
+              substituteInPlace llm_anthropic.py \
+                --replace-fail \
+                  '        else:
+                          extra_body["temperature"] = (
+                              prompt.options.temperature
+                              if prompt.options.temperature is not None
+                              else DEFAULT_TEMPERATURE
+                          )' \
+                  '        elif prompt.options.temperature is not None:
+                          extra_body["temperature"] = prompt.options.temperature'
+            '';
+          });
+
           # The dependencies in seed.py's inline script metadata.
           pythonEnv = python.withPackages (ps: [
             ps.llm
-            ps.llm-anthropic
+            llm-anthropic
             ps.llm-gemini
             ps.llm-openrouter
             llm-openai-via-codex
@@ -189,6 +208,19 @@
                 # Resume through the planted runner, then through seed-start.
                 bash ./run_seed.sh </dev/null
                 seed-start --dir "$TMPDIR/plant" </dev/null
+
+                # Regression check: newer Claude models reject an unsolicited
+                # default temperature in extra_body.
+                python3 - <<'PY'
+                import llm
+                model = llm.get_model("claude-sonnet-5.5")
+                p_default = llm.Prompt("hi", model=model, options=model.Options())
+                kw_default = model.build_kwargs(p_default, None)
+                assert "temperature" not in kw_default.get("extra_body", {}), kw_default
+                p_explicit = llm.Prompt("hi", model=model, options=model.Options(temperature=0.5))
+                kw_explicit = model.build_kwargs(p_explicit, None)
+                assert kw_explicit["extra_body"]["temperature"] == 0.5, kw_explicit
+                PY
 
                 touch $out
               '';
