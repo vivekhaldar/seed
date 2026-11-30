@@ -1,6 +1,13 @@
 {
   description = "seed: the smallest starting point from which an agent can grow";
 
+  # GitHub Pages binary cache. nixConfig has to be a literal, so the
+  # public key is not read from nix/binary-cache.pub. After generating the
+  # key, add it here too:
+  #   extra-trusted-public-keys = [ "seed.github.io-1:..." ];
+  # Until then nix does not trust signatures from this cache. See README.md.
+  nixConfig.extra-substituters = [ "https://vivekhaldar.github.io/seed/cache" ];
+
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
   outputs =

@@ -67,12 +67,21 @@ with hidden input, verifies it, plants a seed in `~/my-seed`, and starts it.
 
 The current link is in the summary of the latest
 [TryNix workflow run](https://github.com/vivekhaldar/seed/actions/workflows/trynix.yml?query=branch%3Amaster)
-on `master`, and each pull request gets a comment with a link to its own
-build. Links have this shape:
+on `master`. Pull requests build and test the environment and do not publish
+a link. Links have this shape:
 
 ```text
-https://trynix.dev/?engine=unkernel&path=/nix/store/<digest>-seed-env&cache=https://<cache>.cachix.org+<public-key>&boot=1&run=seed-start
+https://trynix.dev/?engine=unkernel&path=/nix/store/<digest>-seed-env&cache=https://vivekhaldar.github.io/seed/cache+<public-key>&boot=1&run=seed-start
 ```
+
+TryNix is not tied to a cache vendor. It evaluates
+`.#packages.aarch64-linux.seed-env` to a `/nix/store/...` path and asks the
+cache URL in the link for that path's narinfo. The cache is this repository's
+GitHub Pages site, at `https://vivekhaldar.github.io/seed/cache`: ordinary
+narinfo and NAR files, signed with this repo's key. Pages sends
+`access-control-allow-origin: *` on every file, which is what lets the page
+read them. Paths that `cache.nixos.org` already has are not copied; TryNix
+fetches those from there.
 
 Things to know before you share one:
 
@@ -103,15 +112,67 @@ A seed planted this way runs on the Nix store's Python, so install the
 environment (`nix profile install github:vivekhaldar/seed`) if you want it to
 survive garbage collection.
 
-To publish links from a fork or a new cache, create a public
-[Cachix](https://www.cachix.org) cache. Then add the repository variables
-`CACHIX_NAME` (the cache name) and `CACHIX_PUBLIC_KEY` (its
-`name.cachix.org-1:...` key), and the repository secret `CACHIX_AUTH_TOKEN`
-(a token that can push to it). The [TryNix workflow](.github/workflows/trynix.yml)
-then builds `seed-env` for `aarch64-linux` on an Arm runner and plants a seed
-offline as a test. It pushes the closure, checks that a browser can read it
-from the cache, and writes the link to the run summary. Without those
-settings, it still builds and tests the environment.
+### Publishing the cache
+
+The [TryNix workflow](.github/workflows/trynix.yml) builds `seed-env` for
+`aarch64-linux` on an Arm runner and plants a seed offline as a test. On a
+push to `master`, and when a maintainer runs the workflow by hand, it signs
+the closure, merges it into the GitHub Pages cache, and writes the link to
+the run summary. Pull requests only build and test. A pull request from a
+fork has no repository secrets and a read-only token, so it cannot sign or
+deploy the cache. Do not switch the workflow to `pull_request_target`: that
+would hand the signing key to the pull request's code.
+
+GitHub Pages serves one site, and each deploy replaces it. The publish step
+downloads the previous cache (listed in `manifest.txt`) and merges the new
+paths in, so an older link keeps working. A site can be about 1 GB. The step
+stops around 800 MB by dropping the oldest paths that are not part of the new
+closure. Dependencies already on `cache.nixos.org` are left there.
+
+One-time setup:
+
+1. Generate a signing key. Keep the secret out of git (`secret.key` is
+   gitignored):
+
+   ```bash
+   nix key generate-secret --key-name seed.github.io-1 > secret.key
+   nix key convert-secret-to-public < secret.key > nix/binary-cache.pub
+   ```
+
+   The older equivalent is
+   `nix-store --generate-binary-cache-key seed.github.io-1 secret.key nix/binary-cache.pub`.
+
+2. Commit `nix/binary-cache.pub`. It must be one line, `name:base64`. The
+   placeholder comments in that file do not publish. `flake.nix` already
+   lists `https://vivekhaldar.github.io/seed/cache` as an extra substituter.
+   Nix asks before accepting that. `nixConfig` cannot read the key file, so
+   add the same public line by hand:
+
+   ```nix
+   nixConfig.extra-trusted-public-keys = [ "seed.github.io-1:..." ];
+   ```
+
+3. Add the contents of `secret.key` as the repository secret `NIX_SIGNING_KEY`,
+   then delete the file:
+
+   ```bash
+   gh secret set NIX_SIGNING_KEY < secret.key
+   rm secret.key
+   ```
+
+   The workflow publishes only when this secret and `nix/binary-cache.pub` are
+   the same key pair.
+
+4. In the repository settings, open **Pages** and set the source to
+   **GitHub Actions**. If the `github-pages` environment only allows the
+   default branch, a hand-run from another branch will not deploy until the
+   workflow is on `master`.
+
+5. Approve the TryNix workflow if GitHub is waiting on a run. The link
+   appears in that run's summary after Pages is serving the new narinfo.
+
+A fork that wants its own links repeats these steps on the fork. That is a
+separate cache and a separate key; it is not a way to write this one.
 
 ## Configuration
 

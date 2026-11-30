@@ -8,3 +8,7 @@ dist/
 # nix build output links
 result
 result-*
+
+# Nix binary-cache signing secret. Commit only nix/binary-cache.pub.
+secret.key
+*.secret-key

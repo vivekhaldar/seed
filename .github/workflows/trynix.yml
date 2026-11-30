@@ -1,12 +1,11 @@
-# Build seed's aarch64-linux Nix environment, push it to Cachix, and compose
-# the TryNix link that boots it in a browser tab (unkernel runs aarch64).
+# Build seed's aarch64-linux Nix environment and, on master or a maintainer
+# run, publish it as a signed binary cache on GitHub Pages. TryNix only needs
+# that cache's URL and the public key (see README.md, "Try it in your browser").
 #
-# One-time setup, documented in README.md ("Try it in your browser"):
-#   repository variable CACHIX_NAME        e.g. seed
-#   repository variable CACHIX_PUBLIC_KEY  e.g. seed.cachix.org-1:...
-#   repository secret   CACHIX_AUTH_TOKEN  a token that can push to that cache
-# Without them the job still builds and tests the environment, so forks and
-# unconfigured clones get a green check and no link.
+# Pull requests build and test. They do not sign or upload. A fork's run has
+# no repository secrets and a read-only token, so it cannot write this cache.
+# The signing key is read only by the publish step, which does not run for
+# pull_request.
 name: TryNix
 
 on:
@@ -18,8 +17,10 @@ on:
 permissions:
   contents: read
 
+# Publishes share one queue so two deploys cannot overwrite each other.
+# Pull requests cancel only their own ref.
 concurrency:
-  group: trynix-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('trynix-{0}', github.ref) || 'trynix-pages' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -30,106 +31,122 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    env:
-      ATTR: .#packages.aarch64-linux.seed-env
-      CACHIX_NAME: ${{ vars.CACHIX_NAME }}
-      CACHIX_PUBLIC_KEY: ${{ vars.CACHIX_PUBLIC_KEY }}
-      CAN_PUSH: ${{ vars.CACHIX_NAME != '' && secrets.CACHIX_AUTH_TOKEN != '' }}
+      actions: write
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+      path: ${{ steps.build.outputs.path }}
     steps:
       - uses: actions/checkout@v5
 
       - uses: cachix/install-nix-action@v32
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
-
-      # Pulls from the cache when configured; pushes only with a token, which
-      # pull requests from forks never have.
-      - uses: cachix/cachix-action@v17
-        if: env.CACHIX_NAME != ''
-        with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          extra_nix_config: |
+            accept-flake-config = true
 
       - name: Check the flake (builds seed-env and plants a seed offline)
         run: nix flake check -L
 
       - name: Build seed-env
         id: build
+        env:
+          ATTR: .#packages.aarch64-linux.seed-env
         run: |
           path=$(nix build -L "$ATTR" --no-link --print-out-paths)
           echo "path=$path" >> "$GITHUB_OUTPUT"
           echo "Built $path"
 
-      # cachix-action's own push runs at the end of the job; the link is
-      # verified before that, so push the closure now.
-      - name: Push seed-env to Cachix
-        if: env.CAN_PUSH == 'true'
+      - name: Decide whether this run publishes
+        id: gate
         env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          publish=false
+          if [ "$EVENT" = "push" ] || [ "$EVENT" = "workflow_dispatch" ]; then
+            publish=true
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "This run publishes: $publish"
+
+      - name: Publish the binary cache
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
           SEED_ENV: ${{ steps.build.outputs.path }}
-        run: cachix push "$CACHIX_NAME" "$SEED_ENV"
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "::error::refusing to publish from a pull request"
+            exit 1
+          fi
+          if [ -z "${NIX_SIGNING_KEY:-}" ]; then
+            echo "::error::Add the NIX_SIGNING_KEY secret (the private key). See README.md."
+            exit 1
+          fi
+          committed=$(awk 'NF && $1 !~ /^#/ { print; exit }' nix/binary-cache.pub || true)
+          if ! printf '%s' "$committed" | grep -Eq '^[A-Za-z0-9._+-]+:[A-Za-z0-9+/=]+$'; then
+            echo "::error::nix/binary-cache.pub has no public key yet. Generate a key and commit the public half. See README.md."
+            exit 1
+          fi
+          umask 077
+          keyfile=$(mktemp)
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s\n' "$NIX_SIGNING_KEY" > "$keyfile"
+          derived=$(nix key convert-secret-to-public < "$keyfile")
+          derived=${derived//$'\n'/}
+          if [ "$derived" != "$committed" ]; then
+            echo "::error::NIX_SIGNING_KEY does not match nix/binary-cache.pub. The secret and the committed public key must be a pair."
+            exit 1
+          fi
+          owner=${GITHUB_REPOSITORY%%/*}
+          repo=${GITHUB_REPOSITORY#*/}
+          cache_url="https://${owner}.github.io/${repo}/cache"
+          bash nix/publish-github-pages-cache.sh \
+            --dest "$RUNNER_TEMP/nix-cache" \
+            --key-file "$keyfile" \
+            --previous-url "$cache_url" \
+            --path "$SEED_ENV"
+          rm -rf _site
+          mkdir -p _site
+          cp -a "$RUNNER_TEMP/nix-cache" _site/cache
+          cp nix/pages-index.html _site/index.html
+          touch _site/.nojekyll
+          test -f _site/cache/nix-cache-info
+          test -f _site/cache/manifest.txt
+          echo "Cache URL: $cache_url" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Resolve and verify the TryNix link
-        id: trynix
-        if: env.CACHIX_NAME != '' && env.CACHIX_PUBLIC_KEY != ''
-        uses: fzakaria/trynix@7e7e793594cb58efb48279b17b4e15bbc6fbe91b # v1
+      - uses: actions/configure-pages@v5
+        if: steps.gate.outputs.publish == 'true'
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.gate.outputs.publish == 'true'
         with:
-          cache: https://${{ vars.CACHIX_NAME }}.cachix.org
-          publicKey: ${{ vars.CACHIX_PUBLIC_KEY }}
-          attrs: ${{ env.ATTR }}
-          verify: ${{ env.CAN_PUSH == 'true' && 'fail' || 'warn' }}
-          # The action's own comment describes an x86_64 QEMU guest; seed's
-          # link needs the unkernel engine and a command, so it is composed
-          # and commented below instead.
-          comment: "false"
+          path: _site
 
-      - name: Compose the seed link
-        id: link
-        if: steps.trynix.outputs.url != ''
-        env:
-          BASE_URL: ${{ steps.trynix.outputs.url }}
-          PUBLISHED: ${{ steps.trynix.outputs.published }}
-        run: |
-          site="${BASE_URL%%\?*}"
-          query="${BASE_URL#*\?}"
-          url="${site}?engine=unkernel&${query}&boot=1&run=seed-start"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          {
-            echo "### [Boot seed in your browser]($url)"
-            echo
-            echo '```'
-            echo "$url"
-            echo '```'
-            if [ "$PUBLISHED" != "true" ]; then
-              echo
-              echo "> The cache does not hold this build yet, so the link will not boot until it is pushed."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Explain the missing link
-        if: steps.link.outputs.url == ''
+      - name: Note that pull requests do not publish
+        if: steps.gate.outputs.publish != 'true'
         run: |
           {
-            echo "### seed-env built; no TryNix link"
+            echo "### seed-env built; cache not updated"
             echo
-            echo "Set the CACHIX_NAME and CACHIX_PUBLIC_KEY repository variables and the CACHIX_AUTH_TOKEN secret to publish a link (see README.md)."
+            echo "Pull requests build and test only. The GitHub Pages cache updates on a push to \`master\`, or when a maintainer runs this workflow."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # One comment per pull request, edited in place. A fork's token cannot
-      # write, which is a warning rather than a failure.
-      - name: Comment the link on the pull request
-        if: github.event_name == 'pull_request' && steps.link.outputs.url != ''
+      # write, which is a warning rather than a failure. No signing key is
+      # read here.
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
           COMMIT: ${{ github.event.pull_request.head.sha }}
-          URL: ${{ steps.link.outputs.url }}
           MARKER: "<!-- seed-trynix -->"
         run: |
           body=$(cat <<EOF
           $MARKER
-          ### [Boot this pull request's seed in your browser]($URL)
+          ### This pull request does not publish a browser link
 
-          A Linux VM boots in the tab (unkernel; needs Chrome or Edge 137+, Firefox 153+, or Safari 27+) and runs \`seed-start\`, which asks for a model API key. Nothing persists after the tab closes. Built from \`${COMMIT:0:12}\`.
+          The workflow built and tested \`seed-env\` for aarch64-linux from \`${COMMIT:0:12}\`. It does not sign or upload that build. Pull requests cannot write the GitHub Pages cache: a fork has no signing key and a read-only token. The live link updates when this lands on \`master\`, or when a maintainer runs this workflow with **Run workflow**.
           EOF
           )
           existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
@@ -138,4 +155,97 @@ jobs:
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -f body="$body" > /dev/null
           else
             gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -f body="$body" > /dev/null
-          fi || echo "::warning::could not comment on #$NUMBER; the link is $URL"
+          fi || echo "::warning::could not comment on #$NUMBER"
+
+  deploy:
+    name: Deploy GitHub Pages
+    needs: seed-env
+    if: needs.seed-env.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  link:
+    name: TryNix link
+    needs: [seed-env, deploy]
+    if: needs.seed-env.outputs.publish == 'true' && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            accept-flake-config = true
+
+      - name: Wait until Pages serves the new path
+        id: cache
+        env:
+          STORE_PATH: ${{ needs.seed-env.outputs.path }}
+        run: |
+          committed=$(awk 'NF && $1 !~ /^#/ { print; exit }' nix/binary-cache.pub)
+          {
+            echo "key<<EOF"
+            echo "$committed"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          owner=${GITHUB_REPOSITORY%%/*}
+          repo=${GITHUB_REPOSITORY#*/}
+          cache_url="https://${owner}.github.io/${repo}/cache"
+          echo "url=$cache_url" >> "$GITHUB_OUTPUT"
+          base=$(basename "$STORE_PATH")
+          digest=${base:0:32}
+          narinfo="$cache_url/${digest}.narinfo"
+          echo "Waiting for $narinfo"
+          ok=0
+          for _ in $(seq 1 30); do
+            headers=$(curl --silent --show-error --dump-header - --output /dev/null --location --max-time 20 "$narinfo" || true)
+            status=$(printf '%s\n' "$headers" | tr -d '\r' | awk 'BEGIN{c=0} /^HTTP/{c=$2} END{print c}')
+            if [ "$status" = "200" ] && printf '%s\n' "$headers" | tr -d '\r' | grep -qi '^access-control-allow-origin:'; then
+              ok=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::GitHub Pages did not serve $narinfo with an Access-Control-Allow-Origin header."
+            exit 1
+          fi
+
+      - name: Resolve and verify the TryNix link
+        id: trynix
+        uses: fzakaria/trynix@7e7e793594cb58efb48279b17b4e15bbc6fbe91b # v1
+        with:
+          cache: ${{ steps.cache.outputs.url }}
+          publicKey: ${{ steps.cache.outputs.key }}
+          attrs: .#packages.aarch64-linux.seed-env
+          verify: fail
+          # The action's own comment describes an x86_64 QEMU guest. The seed
+          # link needs the unkernel engine and a command, composed below.
+          comment: "false"
+
+      - name: Compose the seed link
+        env:
+          BASE_URL: ${{ steps.trynix.outputs.url }}
+        run: |
+          site="${BASE_URL%%\?*}"
+          query="${BASE_URL#*\?}"
+          url="${site}?engine=unkernel&${query}&boot=1&run=seed-start"
+          {
+            echo "### [Boot seed in your browser]($url)"
+            echo
+            echo '```'
+            echo "$url"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
