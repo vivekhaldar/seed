@@ -1,5 +1,1 @@
-# Replace this file with the one-line public key. Do not commit the secret.
-#   nix key generate-secret --key-name seed.github.io-1 > secret.key
-#   nix key convert-secret-to-public < secret.key > nix/binary-cache.pub
-# The workflow publishes only when this file holds that public key and
-# the NIX_SIGNING_KEY secret is the matching private key.
+seed.github.io-1:0e4DHsyEc0AHMmqq9yeuSjnTqBLpkQ9E5NnecrbxYpc=
