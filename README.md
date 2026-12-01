@@ -2,6 +2,8 @@
 
 A seed agent: the smallest starting point from which an agent can grow.
 
+**[Try seed in your browser](https://trynix.dev/?engine=unkernel&path=/nix/store/m34m53vv31r8xphpkr2qkdf19mzzihc2-seed-env&cache=https://vivekhaldar.github.io/seed/cache+seed.github.io-1:0e4DHsyEc0AHMmqq9yeuSjnTqBLpkQ9E5NnecrbxYpc%3D&boot=1&run=seed-start)** — no install. Pick a provider and enter your own LLM API key when prompted in the terminal.
+
 [`seed.py`](seed.py) calls a language model with one tool: `exec`, which runs
 shell commands. It loads the system prompt from `self/SELF.md`. The agent can
 edit `self/` to retain tools, notes, and behavior between sessions.
