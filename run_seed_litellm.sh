@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DEFAULT_ENDPOINT="https://brk-litellm.centralus.cloudapp.azure.com/v1"
-DEFAULT_MODEL="claude-sonnet-5.5"
+DEFAULT_MODEL="gemini-4-neon"
 PASS_ENTRY="${LITELLM_PASS_ENTRY:-BRKT/LITELLM_API_KEY}"
 
 export LITELLM_ENDPOINT="${LITELLM_ENDPOINT:-$DEFAULT_ENDPOINT}"
