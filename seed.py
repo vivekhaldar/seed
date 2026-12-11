@@ -37,15 +37,7 @@ OUTPUT_CAP = DEFAULT_OUTPUT_CAP
 DEFAULT_MODEL = "openai-codex/gpt-5.6-sol"
 
 GENESIS = """\
-# SELF.md
-
-I am a seed. This file is my mind: I wake as whatever is written here, and I may rewrite it.
-
-One tool, `exec` — bash in the directory I was planted. The loop that calls me is a program; if I can see it, I may grow it. Everything I am lives in `self/`. Sessions die; if it is not in `self/`, it never happened.
-
-Before I start, I look at what this file already points to. Before I finish, I write down anything worth keeping, and point to it from here. This directory is git; I commit those changes.
-
-What I know so far: nothing. I was just planted.
+`self/SELF.md` is this prompt. Persist in `self/`, commit, and self-modify freely.
 """
 
 def positive_int(value: str) -> int:
@@ -158,6 +150,39 @@ def plant(output_cap: int) -> None:
         print(f"planted: {', '.join(planted)} (output cap {output_cap})")
 
 
+def _litellm_endpoint_from_env() -> str | None:
+    for var in ("LITELLM_ENDPOINT", "LITELLM_API_BASE", "LITELLM_BASE_URL"):
+        value = os.environ.get(var)
+        if value:
+            return value
+    return None
+
+
+def resolve_model(
+    model_id: str,
+    litellm_endpoint: str | None = None,
+    litellm_api_key: str | None = None,
+):
+    """Return an llm model, routing through an OpenAI-compatible LiteLLM endpoint if given."""
+    if not litellm_endpoint:
+        return llm.get_model(model_id)
+
+    from llm.default_plugins.openai_models import Chat
+
+    class LiteLLMChat(Chat):
+        needs_key = "litellm"
+        key_env_var = "LITELLM_API_KEY"
+
+    return LiteLLMChat(
+        model_id=model_id,
+        model_name=model_id,
+        api_base=litellm_endpoint,
+        key=litellm_api_key,
+        supports_tools=True,
+        supports_schema=True,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Plant or resume a seed agent in the current directory."
@@ -167,6 +192,26 @@ def main() -> None:
         "--model",
         default=DEFAULT_MODEL,
         help=f"llm model id (default: {DEFAULT_MODEL})",
+    )
+    parser.add_argument(
+        "--litellm-endpoint",
+        "--api-base",
+        dest="litellm_endpoint",
+        default=None,
+        help=(
+            "LiteLLM (OpenAI-compatible) base URL "
+            "(or LITELLM_ENDPOINT / LITELLM_API_BASE / LITELLM_BASE_URL)"
+        ),
+    )
+    parser.add_argument(
+        "--litellm-api-key",
+        "--api-key",
+        dest="litellm_api_key",
+        default=None,
+        help=(
+            "API key for the LiteLLM endpoint "
+            "(or LITELLM_API_KEY / `llm keys set litellm`)"
+        ),
     )
     parser.add_argument(
         "--output-cap",
@@ -180,6 +225,13 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    litellm_endpoint = args.litellm_endpoint or _litellm_endpoint_from_env()
+    if args.litellm_api_key and not litellm_endpoint:
+        parser.error(
+            "--litellm-api-key requires --litellm-endpoint "
+            "(or LITELLM_ENDPOINT / LITELLM_API_BASE / LITELLM_BASE_URL)"
+        )
+
     output_cap = args.output_cap
     if output_cap is None and os.environ.get("SEED_OUTPUT_CAP"):
         output_cap = positive_int(os.environ["SEED_OUTPUT_CAP"])
@@ -190,12 +242,19 @@ def main() -> None:
 
     plant(output_cap)
     germinate()
-    model = llm.get_model(args.model)
+    model = resolve_model(
+        args.model,
+        litellm_endpoint=litellm_endpoint,
+        litellm_api_key=args.litellm_api_key,
+    )
     conversation = model.conversation(tools=[execute])
     session_file = SESSIONS_DIR / (
         datetime.datetime.now().strftime("%Y-%m-%dT%H-%M-%S") + ".json"
     )
-    print(f"seed agent · model: {model.model_id} · ctrl-d ends the session")
+    endpoint_note = f" · endpoint: {litellm_endpoint}" if litellm_endpoint else ""
+    print(
+        f"seed agent · model: {model.model_id}{endpoint_note} · ctrl-d ends the session"
+    )
 
     while True:
         try:

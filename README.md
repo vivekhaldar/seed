@@ -221,6 +221,17 @@ The original direct entry point remains available for users who already have
 uvx --from git+https://github.com/vivekhaldar/seed.git seed -m MODEL
 ```
 
+To route requests through a LiteLLM proxy (or any OpenAI-compatible endpoint),
+pass `--litellm-endpoint` (alias `--api-base`) and `--litellm-api-key` (alias
+`--api-key`), or set `LITELLM_ENDPOINT` (or `LITELLM_API_BASE` /
+`LITELLM_BASE_URL`) and `LITELLM_API_KEY` (or store the key with
+`llm keys set litellm`):
+
+```bash
+LITELLM_ENDPOINT=http://localhost:4000/v1 LITELLM_API_KEY=sk-... ./run_seed.sh -m MODEL
+./run_seed.sh -m MODEL --litellm-endpoint http://localhost:4000/v1 --litellm-api-key sk-...
+```
+
 ## Design
 
 Why it's shaped this way — McCarthy's metacircular eval, homoiconicity, the
