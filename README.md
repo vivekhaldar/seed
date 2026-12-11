@@ -232,6 +232,12 @@ LITELLM_ENDPOINT=http://localhost:4000/v1 LITELLM_API_KEY=sk-... ./run_seed.sh -
 ./run_seed.sh -m MODEL --litellm-endpoint http://localhost:4000/v1 --litellm-api-key sk-...
 ```
 
+For BRK Tech's LiteLLM proxy, `./run_seed_litellm.sh` defaults `LITELLM_ENDPOINT`
+to `https://brk-litellm.centralus.cloudapp.azure.com/v1`, reads `LITELLM_API_KEY`
+from `pass show BRKT/LITELLM_API_KEY` (overridable via `LITELLM_PASS_ENTRY`),
+and defaults the model to `claude-sonnet-5.5` (overridable via `SEED_MODEL` or
+`-m`).
+
 ## Design
 
 Why it's shaped this way — McCarthy's metacircular eval, homoiconicity, the
