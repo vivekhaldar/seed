@@ -36,9 +36,7 @@ DEFAULT_OUTPUT_CAP = 10_000
 OUTPUT_CAP = DEFAULT_OUTPUT_CAP
 DEFAULT_MODEL = "openai-codex/gpt-5.6-sol"
 
-GENESIS = """\
-`self/SELF.md` is this prompt. Persist in `self/`, commit, and self-modify freely.
-"""
+GENESIS = ""
 
 def positive_int(value: str) -> int:
     try:
@@ -120,7 +118,7 @@ def germinate() -> None:
         git("add", "SELF.md")
     else:
         git("add", "self/SELF.md")
-        for name in ("seed.py", "run_seed.sh"):
+        for name in ("seed.py", "run_seed.sh", "run_seed_litellm.sh"):
             if (cwd / name).exists():
                 git("add", name)
                 tracked.append(name)
@@ -145,6 +143,17 @@ def plant(output_cap: int) -> None:
         dest_runner.write_text(render_run_seed_sh(output_cap))
         dest_runner.chmod(dest_runner.stat().st_mode | 0o111)
         planted.append("run_seed.sh")
+
+    src_litellm_runner = running.parent / "run_seed_litellm.sh"
+    dest_litellm_runner = cwd / "run_seed_litellm.sh"
+    if (
+        src_litellm_runner.exists()
+        and not dest_litellm_runner.exists()
+        and src_litellm_runner.resolve() != dest_litellm_runner.resolve()
+    ):
+        dest_litellm_runner.write_bytes(src_litellm_runner.read_bytes())
+        dest_litellm_runner.chmod(dest_litellm_runner.stat().st_mode | 0o111)
+        planted.append("run_seed_litellm.sh")
 
     if planted:
         print(f"planted: {', '.join(planted)} (output cap {output_cap})")
@@ -265,7 +274,7 @@ def main() -> None:
         if not user.strip():
             continue
         print()
-        for chunk in conversation.chain(user, system=SELF_MD.read_text()):
+        for chunk in conversation.chain(user, system=SELF_MD.read_text() or None):
             print(chunk, end="", flush=True)
         print()
         record(conversation, session_file)
